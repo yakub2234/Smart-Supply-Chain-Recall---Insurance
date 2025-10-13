@@ -7,6 +7,13 @@
 (define-constant err-claim-already-processed (err u105))
 (define-constant err-no-insurance (err u106))
 
+
+(define-constant risk-multiplier-low u10)
+(define-constant risk-multiplier-medium u15)
+(define-constant risk-multiplier-high u25)
+(define-constant age-threshold-blocks u4320)
+(define-constant quantity-threshold u1000)
+
 (define-data-var oracle-address principal contract-owner)
 (define-data-var insurance-pool uint u0)
 (define-data-var next-batch-id uint u1)
@@ -199,4 +206,65 @@
     policy-link (get active policy-link)
     false
   )
+)
+
+(define-map manufacturer-recall-count
+  { manufacturer: principal }
+  { total-recalls: uint, total-batches: uint }
+)
+
+(define-public (calculate-premium (batch-id uint) (base-coverage uint) (duration uint))
+  (let
+    (
+      (batch (unwrap! (map-get? product-batches { batch-id: batch-id }) err-not-found))
+      (risk-score (unwrap! (get-risk-score batch-id) err-not-found))
+      (base-rate (/ (* base-coverage u1) u100))
+      (risk-adjustment (/ (* base-rate risk-score) u10))
+      (duration-multiplier (/ duration u4320))
+      (final-premium (+ base-rate (* risk-adjustment duration-multiplier)))
+    )
+    (ok final-premium)
+  )
+)
+
+(define-read-only (get-risk-score (batch-id uint))
+  (let
+    (
+      (batch (unwrap! (map-get? product-batches { batch-id: batch-id }) (ok u0)))
+      (manufacturer (get manufacturer batch))
+      (batch-age (- burn-block-height (get production-date batch)))
+      (quantity (get quantity batch))
+      (recall-data (default-to { total-recalls: u0, total-batches: u1 }
+        (map-get? manufacturer-recall-count { manufacturer: manufacturer })))
+      (recall-rate (/ (* (get total-recalls recall-data) u100) (get total-batches recall-data)))
+      (age-risk (if (> batch-age age-threshold-blocks) u3 u1))
+      (quantity-risk (if (> quantity quantity-threshold) u2 u1))
+      (recall-risk (if (> recall-rate u20) u3 (if (> recall-rate u10) u2 u1)))
+      (total-risk (+ age-risk (+ quantity-risk recall-risk)))
+    )
+    (ok (if (>= total-risk u7) risk-multiplier-high
+           (if (>= total-risk u4) risk-multiplier-medium risk-multiplier-low)))
+  )
+)
+
+(define-public (update-manufacturer-stats (batch-id uint) (was-recalled bool))
+  (let
+    (
+      (batch (unwrap! (map-get? product-batches { batch-id: batch-id }) err-not-found))
+      (manufacturer (get manufacturer batch))
+      (current-stats (default-to { total-recalls: u0, total-batches: u0 }
+        (map-get? manufacturer-recall-count { manufacturer: manufacturer })))
+      (new-recalls (if was-recalled (+ (get total-recalls current-stats) u1) (get total-recalls current-stats)))
+      (new-batches (+ (get total-batches current-stats) u1))
+    )
+    (map-set manufacturer-recall-count
+      { manufacturer: manufacturer }
+      { total-recalls: new-recalls, total-batches: new-batches }
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-manufacturer-stats (manufacturer principal))
+  (map-get? manufacturer-recall-count { manufacturer: manufacturer })
 )
