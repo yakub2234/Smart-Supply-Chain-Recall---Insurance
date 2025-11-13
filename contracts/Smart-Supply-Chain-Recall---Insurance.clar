@@ -268,3 +268,74 @@
 (define-read-only (get-manufacturer-stats (manufacturer principal))
   (map-get? manufacturer-recall-count { manufacturer: manufacturer })
 )
+
+(define-constant err-unauthorized-transfer (err u107))
+
+(define-map batch-ownership-history
+  { batch-id: uint, transfer-index: uint }
+  {
+    previous-owner: principal,
+    new-owner: principal,
+    transfer-block: uint,
+    transfer-reason: (string-ascii 100)
+  }
+)
+
+(define-map batch-transfer-count
+  { batch-id: uint }
+  { count: uint }
+)
+
+(define-public (transfer-batch-ownership 
+  (batch-id uint) 
+  (new-owner principal) 
+  (reason (string-ascii 100)))
+  (let
+    (
+      (batch (unwrap! (map-get? product-batches { batch-id: batch-id }) err-not-found))
+      (current-manufacturer (get manufacturer batch))
+      (current-block burn-block-height)
+      (transfer-count-data (default-to { count: u0 } 
+        (map-get? batch-transfer-count { batch-id: batch-id })))
+      (transfer-index (get count transfer-count-data))
+    )
+    (asserts! (is-eq tx-sender current-manufacturer) err-unauthorized-transfer)
+    (asserts! (not (is-eq current-manufacturer new-owner)) err-invalid-batch)
+    (asserts! (not (get is-recalled batch)) err-invalid-batch)
+    
+    (map-set batch-ownership-history
+      { batch-id: batch-id, transfer-index: transfer-index }
+      {
+        previous-owner: current-manufacturer,
+        new-owner: new-owner,
+        transfer-block: current-block,
+        transfer-reason: reason
+      }
+    )
+    
+    (map-set batch-transfer-count
+      { batch-id: batch-id }
+      { count: (+ transfer-index u1) }
+    )
+    
+    (map-set product-batches
+      { batch-id: batch-id }
+      (merge batch { manufacturer: new-owner })
+    )
+    
+    (ok { 
+      batch-id: batch-id, 
+      previous-owner: current-manufacturer, 
+      new-owner: new-owner,
+      transfer-index: transfer-index
+    })
+  )
+)
+
+(define-read-only (get-batch-ownership-history (batch-id uint) (transfer-index uint))
+  (map-get? batch-ownership-history { batch-id: batch-id, transfer-index: transfer-index })
+)
+
+(define-read-only (get-transfer-count (batch-id uint))
+  (default-to { count: u0 } (map-get? batch-transfer-count { batch-id: batch-id }))
+)
